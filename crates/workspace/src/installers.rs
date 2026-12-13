@@ -13,13 +13,13 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
 use marduk_archive::installers::{detect_bain, detect_fomod_marker, parse_fomod};
-use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
+use marduk_archive::{admit_archive_file, M1_ZIP_LIMITS};
 use marduk_core::ids::{MemberId, ProfileId};
 use marduk_core::import::{ArchiveError, ImportError, ImportTarget};
 use marduk_core::installer::{
-    FileMapping, GroupCardinality, InstallerDefinition, InstallerFormat, InstallerInputs,
-    InstallerProfile, InstallerView, InstallerViolation, MappingPaths, OptionId, OptionState,
-    OptionStateRule, evaluate_installer,
+    evaluate_installer, FileMapping, GroupCardinality, InstallerDefinition, InstallerFormat,
+    InstallerInputs, InstallerProfile, InstallerView, InstallerViolation, MappingPaths, OptionId,
+    OptionState, OptionStateRule,
 };
 use marduk_core::targets::RelativePath;
 use marduk_games::InstallerKind;
@@ -38,12 +38,12 @@ use sha2::{Digest, Sha256};
 use crate::base64::base64;
 use crate::selection::Source;
 use crate::{
-    Code, Detail, InstallerApply, InstallerCardinalityDto, InstallerChildOutcomeView,
+    json, Code, Detail, InstallerApply, InstallerCardinalityDto, InstallerChildOutcomeView,
     InstallerChildResult, InstallerClosed, InstallerFormatDto, InstallerGroupView,
     InstallerOptionId, InstallerOptionStateDto, InstallerOptionView, InstallerPreview,
     InstallerPreviewChild, InstallerPreviewFile, InstallerPreviewImage,
     InstallerPreviewUnavailable, InstallerSession, InstallerStepView, InstallerTarget,
-    InstallerViolationView, Purpose, Role, SelectionId, Target, WireError, Workspace, json,
+    InstallerViolationView, Purpose, Role, SelectionId, Target, WireError, Workspace,
 };
 
 const PARSER_VERSION: u32 = 1;
@@ -437,8 +437,7 @@ fn inspect_fomod(
     archive
         .seek(SeekFrom::Start(0))
         .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
-    let mut admitted_archive =
-        admit_archive(&mut *archive, M1_ZIP_LIMITS).map_err(archive_error)?;
+    let mut admitted_archive = admit_archive_file(archive, M1_ZIP_LIMITS).map_err(archive_error)?;
     let admitted: Vec<RelativePath> = admitted_archive
         .entries()
         .iter()
@@ -547,8 +546,7 @@ fn capture_entries(
     archive
         .seek(SeekFrom::Start(0))
         .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
-    let mut admitted_archive =
-        admit_archive(&mut *archive, M1_ZIP_LIMITS).map_err(archive_error)?;
+    let mut admitted_archive = admit_archive_file(archive, M1_ZIP_LIMITS).map_err(archive_error)?;
     admitted_archive
         .stream_entries(|index, reader| {
             if !needed[index] {
@@ -688,7 +686,7 @@ fn detect_format(admitted: &[RelativePath]) -> Result<Detected, DraftError> {
 fn admitted_names(file: &mut File) -> Result<Vec<RelativePath>, WireError> {
     file.seek(SeekFrom::Start(0))
         .map_err(|error| crate::io_error("read the chosen archive", &error))?;
-    let archive = admit_archive(&mut *file, M1_ZIP_LIMITS)
+    let archive = admit_archive_file(file, M1_ZIP_LIMITS)
         .map_err(|error| crate::installer_error(archive_error(error)))?;
     Ok(archive
         .entries()

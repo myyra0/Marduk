@@ -123,4 +123,14 @@ The broader upstream integration target does not compile with default features d
 
 The revised patch preserves default behavior and exposes `with_strict_rar5_extra_records(true)`. The Linux read-only probe confirmed that default reading still opens the damaged fixture, strict reading rejects it, and the valid fixture decodes in strict mode. The change was submitted in [rars PR #1144](https://github.com/bitplane/rars/pull/1144).
 
-This is reader-only evidence, not import qualification. No dependency, extraction fallback, or second parser was added to Marduk.
+Those runs were reader-only evidence, before Marduk integration.
+
+## Marduk import
+
+The [ADR](../adr/0015-rar-reader.md) records the temporary pin. RAR files reuse the existing checked archive manifest, staging and publication flow. Solid members stream through the reader in order with 64 KiB transfer chunks; archive/member bounds come from the common limits, with a 256 MiB reader workspace and dictionary ceiling.
+
+The new fixtures live in `crates/archive/tests/fixtures/rar`. `rar_admission` exercises stored RAR4/RAR5, solid RAR4/RAR5, malformed metadata, checksum failure when the visitor skips the file, and stopping the decoder when the visitor fails. `m2_install::rar_import_publishes_only_after_review_and_keeps_old_bytes_on_crc_failure` installs a valid RAR under a wrong extension, then verifies a corrupt replacement preserves the current mod and profile.
+
+Linux: 1,668 workspace tests and 36 Tauri tests passed, with 102 workspace tests ignored. The Tauri selection-broker test reviews valid RARs, refuses malformed metadata and commits only after Apply. All 669 frontend tests passed on rerun and the frontend build succeeded.
+
+The Windows 10 NTFS VM ran `cargo test --locked -p marduk-archive -p marduk-workspace --test rar_admission --test m2_install`: 5 archive cases and 9 workspace cases passed. The native OS picker/drop gestures were not run.

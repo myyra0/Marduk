@@ -1134,6 +1134,7 @@ pub enum ArchivePreviewFormat {
     Ba2Texture,
     Zip,
     SevenZ,
+    Rar,
     Tar,
     TarGz,
     TarBz2,

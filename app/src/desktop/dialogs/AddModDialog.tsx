@@ -55,7 +55,7 @@ export function AddModDialog({ drop, onClose }: { drop?: ImportDrop; onClose: ()
           return;
         }
         setSelection(next);
-        setName(next.label.replace(/\.(?:tar\.(?:gz|bz2|xz)|zip|7z|tar|tgz|tbz2|txz)$/i, ''));
+        setName(next.label.replace(/\.(?:tar\.(?:gz|bz2|xz)|zip|7z|rar|tar|tgz|tbz2|txz)$/i, ''));
         return;
       }
     } catch (error) {

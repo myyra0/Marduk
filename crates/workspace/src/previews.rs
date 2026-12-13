@@ -25,8 +25,8 @@ use std::{
 };
 
 use marduk_archive::{
-    admit_archive, index_game_archive, AdmittedArchive, ArchiveError, ArchiveFormat, ArchiveLimits,
-    GameArchiveError, GameArchiveFormat, GameArchiveIndex,
+    admit_archive_file, index_game_archive, AdmittedArchive, ArchiveError, ArchiveFormat,
+    ArchiveLimits, GameArchiveError, GameArchiveFormat, GameArchiveIndex,
 };
 use marduk_core::{import::LimitKind, targets::RelativePath};
 use marduk_games::features::bethesda::ArchiveFormat as BethesdaArchiveFormat;
@@ -423,7 +423,7 @@ impl Workspace {
             }
             (format, version, listed)
         } else {
-            let mut admitted = match admit_archive(&mut file, PREVIEW_LIMITS) {
+            let mut admitted = match admit_archive_file(&mut file, PREVIEW_LIMITS) {
                 Ok(admitted) => admitted,
                 Err(error) => {
                     return Ok(PreviewContent::Unavailable {
@@ -434,6 +434,7 @@ impl Workspace {
             let format = match admitted.format() {
                 ArchiveFormat::Zip => ArchivePreviewFormat::Zip,
                 ArchiveFormat::SevenZ => ArchivePreviewFormat::SevenZ,
+                ArchiveFormat::Rar => ArchivePreviewFormat::Rar,
                 ArchiveFormat::Tar => ArchivePreviewFormat::Tar,
                 ArchiveFormat::TarGz => ArchivePreviewFormat::TarGz,
                 ArchiveFormat::TarBz2 => ArchivePreviewFormat::TarBz2,

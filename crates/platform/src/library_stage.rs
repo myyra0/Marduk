@@ -27,7 +27,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
+use marduk_archive::{admit_archive_file, M1_ZIP_LIMITS};
 use marduk_core::import::{
     ArchiveError, ImportAllocation, ImportError, ImportId, ImportMapping, LimitKind,
     OutputSelection, PayloadFile, SelectiveMapping, StageEvidence,
@@ -403,10 +403,11 @@ fn extract(
     selection: OutputSelection,
     mut map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
 ) -> Result<(String, Vec<PayloadFile>), ImportError> {
-    let file = revision
+    let mut file = revision
         .open_relative_file(&[ARCHIVE_FILE])
         .map_err(|_| ImportError::StageUnavailable)?;
-    let mut admitted = admit_archive(file, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
+    let mut admitted =
+        admit_archive_file(&mut file, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
 
     let sources = admitted
         .entries()
@@ -627,12 +628,12 @@ fn verify_tree(
     if archive_sha256 != evidence.archive_sha256 {
         return Err(ImportError::StageChanged);
     }
-    let archive_file = revision
+    let mut archive_file = revision
         .open_relative_file(&[ARCHIVE_FILE])
         .map_err(|_| ImportError::StageUnavailable)?;
     // A read failure is not an admission shape error: the snapshot stays
     // unverified rather than proved changed.
-    admit_archive(archive_file, M1_ZIP_LIMITS).map_err(|error| match error {
+    admit_archive_file(&mut archive_file, M1_ZIP_LIMITS).map_err(|error| match error {
         ArchiveError::Io => ImportError::StageUnavailable,
         _ => ImportError::StageChanged,
     })?;

@@ -1,4 +1,4 @@
-//! Bounded archive admission and streaming for ZIP, 7z and TAR containers.
+//! Bounded archive admission and streaming for local mod containers.
 //!
 //! Format selection uses signature bytes and a verified TAR header, never a
 //! file suffix. A recognised format that fails to parse never falls through to
@@ -8,10 +8,12 @@ mod game_archives;
 pub mod installers;
 mod lspk;
 mod names;
+mod rar;
 mod sevenz;
 mod tar;
 mod zip;
 
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub use game_archives::{
@@ -34,6 +36,7 @@ pub const SEVENZ_MEMORY_LIMIT_KB: usize = 256 * 1024;
 pub enum ArchiveFormat {
     Zip,
     SevenZ,
+    Rar,
     Tar,
     TarGz,
     TarBz2,
@@ -43,6 +46,7 @@ pub enum ArchiveFormat {
 enum Inner<R: Read + Seek> {
     Zip(AdmittedZip<R>),
     SevenZ(sevenz::SevenZState<R>, Vec<ZipEntry>),
+    Rar(Box<rar::Rar>),
     Tar(tar::TarState<R>, Vec<ZipEntry>),
 }
 
@@ -52,8 +56,27 @@ pub struct AdmittedArchive<R: Read + Seek> {
 }
 
 pub fn admit_archive<R: Read + Seek>(
+    input: R,
+    limits: ZipLimits,
+) -> Result<AdmittedArchive<R>, ArchiveError> {
+    admit(input, limits, |_| Err(ArchiveError::UnsupportedContainer))
+}
+
+/// Admit an already-open archive. RAR retains a clone of the same file handle
+/// because its decoder owns the source while streaming.
+pub fn admit_archive_file(
+    input: &mut File,
+    limits: ZipLimits,
+) -> Result<AdmittedArchive<&mut File>, ArchiveError> {
+    admit(input, limits, |file| {
+        rar::Rar::admit(file.try_clone().map_err(|_| ArchiveError::Io)?, limits)
+    })
+}
+
+fn admit<R: Read + Seek>(
     mut input: R,
     limits: ZipLimits,
+    open_rar: impl FnOnce(R) -> Result<rar::Rar, ArchiveError>,
 ) -> Result<AdmittedArchive<R>, ArchiveError> {
     let archive_len = input.seek(SeekFrom::End(0)).map_err(|_| ArchiveError::Io)?;
     if archive_len > limits.max_archive_bytes {
@@ -75,6 +98,12 @@ pub fn admit_archive<R: Read + Seek>(
         return Ok(AdmittedArchive {
             format: ArchiveFormat::SevenZ,
             inner: Inner::SevenZ(state, entries),
+        });
+    }
+    if prefix.starts_with(b"Rar!\x1a\x07\x00") || prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
+        return Ok(AdmittedArchive {
+            format: ArchiveFormat::Rar,
+            inner: Inner::Rar(Box::new(open_rar(input)?)),
         });
     }
     if prefix.starts_with(&[0x50, 0x4b, 0x03, 0x04])
@@ -125,6 +154,7 @@ impl<R: Read + Seek> AdmittedArchive<R> {
     pub fn entries(&self) -> &[ZipEntry] {
         match &self.inner {
             Inner::Zip(zip) => zip.entries(),
+            Inner::Rar(rar) => rar.entries(),
             Inner::SevenZ(_, entries) | Inner::Tar(_, entries) => entries,
         }
     }
@@ -135,7 +165,7 @@ impl<R: Read + Seek> AdmittedArchive<R> {
         self.copy_entry_within(index, out, u64::MAX)
     }
 
-    /// Read one admitted member and refuse when a solid 7z block would need
+    /// Read one admitted member and refuse when solid decoding would need
     /// more than `prefix_budget` declared bytes of earlier members to reach it.
     pub fn copy_entry_within(
         &mut self,
@@ -145,6 +175,7 @@ impl<R: Read + Seek> AdmittedArchive<R> {
     ) -> Result<u64, ArchiveError> {
         match &mut self.inner {
             Inner::Zip(zip) => zip.copy_entry(index, out),
+            Inner::Rar(rar) => rar.copy_entry(index, out, prefix_budget),
             Inner::SevenZ(state, entries) => {
                 state.copy_entry_within(entries, index, out, prefix_budget)
             }
@@ -158,6 +189,7 @@ impl<R: Read + Seek> AdmittedArchive<R> {
     ) -> Result<(), ArchiveError> {
         match &mut self.inner {
             Inner::Zip(zip) => zip.stream_entries(&mut visit),
+            Inner::Rar(rar) => rar.stream_entries(&mut visit),
             Inner::SevenZ(state, entries) => state.stream_entries(entries, &mut visit),
             Inner::Tar(state, entries) => state.stream_entries(entries, &mut visit),
         }

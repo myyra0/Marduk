@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
+use marduk_archive::{M1_ZIP_LIMITS, admit_archive_file};
 use marduk_core::deployment::{OperationId, OperationKind, OperationStatus, Phase};
 use marduk_core::ids::{MemberId, ProfileId};
 use marduk_core::import::{
@@ -1684,7 +1684,7 @@ fn peek_import_selection(
     if file.seek(SeekFrom::Start(0)).is_err() {
         return ImportPeek::Mapped;
     }
-    let Ok(mut admitted) = admit_archive(&mut *file, M1_ZIP_LIMITS) else {
+    let Ok(mut admitted) = admit_archive_file(&mut *file, M1_ZIP_LIMITS) else {
         let _ = file.seek(SeekFrom::Start(0));
         return ImportPeek::Mapped;
     };

@@ -7,6 +7,7 @@ export const ARCHIVE_PREVIEW_FORMATS = [
   "ba2_texture",
   "zip",
   "seven_z",
+  "rar",
   "tar",
   "tar_gz",
   "tar_bz2",

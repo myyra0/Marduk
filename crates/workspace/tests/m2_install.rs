@@ -184,6 +184,45 @@ fn mod_id(row: &Value) -> String {
 }
 
 #[test]
+fn rar_import_publishes_only_after_review_and_keeps_old_bytes_on_crc_failure() {
+    let mut fixture = Fixture::new();
+    assert!(import_available(&mut fixture.workspace));
+    let mut bytes = include_bytes!("../../archive/tests/fixtures/rar/stored-rar5.rar").to_vec();
+    let source = fixture.temp.path().join("archive.with-wrong-suffix");
+    fs::write(&source, &bytes).unwrap();
+    let review = preview_append(&mut fixture, &source, "RAR textures");
+    assert!(rows(&fixture.view()).is_empty());
+    apply(&mut fixture, &review);
+    let view = fixture.view();
+    let member = &rows(&view)[0];
+    let installed = fixture
+        .app
+        .join("mods")
+        .join(mod_id(member))
+        .join("textures/winner.dds");
+    assert_eq!(read(&installed), b"b\n");
+    assert_eq!(read(&source), bytes);
+
+    bytes[55] ^= 1;
+    fs::write(&source, &bytes).unwrap();
+    let at = fixture.token();
+    let error = err(
+        &mut fixture.workspace,
+        "import_preview",
+        json!({
+            "archive": source,
+            "profileId": fixture.profile,
+            "at": at,
+            "target": { "kind": "replace", "memberId": member_id(member) },
+        }),
+    );
+    assert_eq!(code(&error), Code::CorruptEntry.as_str());
+    assert_eq!(fixture.view(), view);
+    assert_eq!(read(&installed), b"b\n");
+    assert_eq!(read(&source), bytes);
+}
+
+#[test]
 fn mapping_preserves_internal_layout() {
     let path = |spelling: &str| RelativePath::parse(spelling).unwrap();
 

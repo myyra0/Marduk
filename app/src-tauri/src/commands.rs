@@ -2053,7 +2053,8 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
                 .add_filter(
                     "Mod archives",
                     &[
-                        "zip", "7z", "tar", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz",
+                        "zip", "7z", "rar", "tar", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz",
+                        "txz",
                     ],
                 )
                 .add_filter("All files", &["*"])
@@ -2434,7 +2435,10 @@ mod archive_command_tests {
             fs::copy(fixtures.join(original), source.join(name)).unwrap();
         }
         fs::copy(fixtures.join("truncated.7z"), source.join("Broken.7Z")).unwrap();
-        fs::write(source.join("Refused.RAR"), b"Rar!\x1a\x07\x00").unwrap();
+        let rar = fixtures.with_file_name("rar");
+        fs::copy(rar.join("stored-rar4.rar"), source.join("Ordinary.RAR")).unwrap();
+        fs::copy(rar.join("stored-rar5.rar"), source.join("Renamed.txt")).unwrap();
+        fs::copy(rar.join("incomplete-rar5.rar"), source.join("Broken.RAR")).unwrap();
         fs::write(source.join("Disguised.ZIP"), b"Rar!\x1a\x07\x01\x00").unwrap();
 
         // Stand in for OS callbacks at the existing Rust selection broker.
@@ -2459,15 +2463,15 @@ mod archive_command_tests {
                 json!({ "kind": "append", "name": name }),
             )
         };
-        let checked = |selection: &SelectionDto, revision: &str| {
+        let data_role = marduk_workspace::Role::Data;
+        let checked = |selection: &SelectionDto, revision: &str, mapping: Value| {
             let review: Value = result(
                 &state,
                 preview(&selection.selection_id, &selection.label, revision),
             );
             assert_eq!(review["profileId"], profile);
             assert_eq!(review["expectedRevision"], revision);
-            let data_role = marduk_workspace::Role::Data;
-            assert_eq!(review["mapping"], json!(data_role));
+            assert_eq!(review["mapping"], mapping);
             assert_eq!(
                 review["files"],
                 json!([{ "role": data_role, "path": "textures/winner.dds" }])
@@ -2501,21 +2505,26 @@ mod archive_command_tests {
             "Misnamed.txt",
         ] {
             let picked = complete(name);
-            let review = checked(&picked, at);
+            let review = checked(&picked, at, json!(data_role));
             assert_eq!(published_mods(), 0, "{name} still awaits Apply");
             discard(&review);
             assert_eq!(published_mods(), 0);
         }
-        for name in ["Refused.RAR", "Disguised.ZIP"] {
+        for name in ["Ordinary.RAR", "Renamed.txt"] {
+            let review = checked(&complete(name), at, json!("none"));
+            assert_eq!(published_mods(), 0);
+            discard(&review);
+        }
+        for name in ["Broken.RAR", "Disguised.ZIP"] {
             let selection = complete(name);
             assert!(matches!(
                 state.dispatch::<Prepared>(preview(&selection.selection_id, name, at)),
-                Envelope::Error { error } if error.code == Code::UnsupportedContainer
+                Envelope::Error { error } if error.code == Code::InvalidContainer
             ));
         }
 
-        let first = complete("First.ZIP");
-        let first = checked(&first, at);
+        let first = complete("Ordinary.RAR");
+        let first = checked(&first, at, json!("none"));
         assert_eq!(published_mods(), 0);
         let applied: Value = result(&state, Request::import_apply(first["id"].as_str().unwrap()));
         let revision = applied["revision"].as_str().unwrap();
@@ -2525,14 +2534,14 @@ mod archive_command_tests {
             Envelope::Error { error } if error.code == Code::InvalidContainer
         ));
         let last = complete("Solid.7Z");
-        let last = checked(&last, revision);
+        let last = checked(&last, revision, json!(data_role));
         assert_ne!(last["id"], first["id"]);
         assert_ne!(last["archiveSha256"], first["archiveSha256"]);
         assert_eq!(published_mods(), 1);
         discard(&last);
         let current: Value = result(&state, Request::status());
         assert_eq!(current["profile"]["members"], applied["members"]);
-        assert_eq!(applied["members"][0]["displayName"], "First.ZIP");
+        assert_eq!(applied["members"][0]["displayName"], "Ordinary.RAR");
         assert_eq!(
             fs::read(
                 app_data
@@ -2541,9 +2550,9 @@ mod archive_command_tests {
                     .join("textures/winner.dds")
             )
             .unwrap(),
-            b"mod\n"
+            b"b\n"
         );
         assert_eq!(published_mods(), 1);
-        assert_eq!(fs::read_dir(&source).unwrap().count(), 10);
+        assert_eq!(fs::read_dir(&source).unwrap().count(), 12);
     }
 }

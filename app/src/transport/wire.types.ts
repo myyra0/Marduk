@@ -18,7 +18,7 @@ export type ArchivePreviewEntry = {
   entry: string;
   len: number;
 };
-export type ArchivePreviewFormat = "bsa" | "ba2_general" | "ba2_texture" | "zip" | "seven_z" | "tar" | "tar_gz" | "tar_bz2" | "tar_xz";
+export type ArchivePreviewFormat = "bsa" | "ba2_general" | "ba2_texture" | "zip" | "seven_z" | "rar" | "tar" | "tar_gz" | "tar_bz2" | "tar_xz";
 export type ArchiveView = {
   installationId: string;
   profileId: string;

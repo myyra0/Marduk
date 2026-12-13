@@ -1,6 +1,6 @@
 # ADR 0015: RAR import
 
-**Status:** RAR import is off. `rars` is the reader candidate; a published release must pass qualification before it ships.
+**Status:** A pinned reader patch is used for RAR imports while [rars PR #1144](https://github.com/bitplane/rars/pull/1144) is pending.
 
 ## What to keep
 
@@ -14,8 +14,8 @@ Neither reference app's decoder setup is the decision here. libarchive failed th
 
 ## Decision
 
-- Pin a published `rars` release that reports the malformed record to callers. Record the version, features and checksum. The current decision does not cover carrying a private patch or adding another parser.
-- Use `default-features = false`. List and extract files; leave encryption, PPMd, writing and parallel decoding out of scope. In RAR4, the first NUL ends the stored name; validate the resulting name under the [local archive contract](../contracts/m2-local-archives.md).
-- Before offering the format, include the required dependency notices and run the [RAR fixture matrix](../research/m3-rar-admission.md#reader-matrix) and import publication checks on Linux and Windows.
+- **2026-12-13:** Pin `rars` revision `20ccadb5e25a0bc2aaf9465fb3bb619f588104e8` with `default-features = false`. Replace the fork pin with a published release after it contains the strict check and passes the same tests. A fork pin requires Git access during dependency resolution and takes an explicit upgrade when upstream releases the fix.
+- Accept single-volume unencrypted RAR through the [local archive contract](../contracts/m2-local-archives.md). The reader supplies the manifest and decoded bytes; Marduk supplies naming, limits, staging and publication. In RAR4, the first NUL ends the stored name. RAR5 file data needs a supported integrity checksum or hash.
+- Keep the reader's Apache licence and public-domain decoder attribution, plus the MIT notice for `blake2s_simd`, in the desktop bundle. Record actual Linux and Windows results in the [qualification report](../research/m3-rar-admission.md).
 
-Waiting for a release can delay RAR support. Shipping the current reader without a correction would let this malformed input pass Marduk's checks.
+The patch keeps metadata checks in the existing parser. A second parser would have to agree with that parser on every header and name before publication.

@@ -19,7 +19,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 
 #[cfg(test)]
-use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
+use marduk_archive::{admit_archive_file, M1_ZIP_LIMITS};
 use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 #[cfg(test)]
 use marduk_core::import::ArchiveError;
@@ -39,18 +39,19 @@ use marduk_core::targets::RelativePath;
 use marduk_core::targets::{RootRole, TargetFile};
 use marduk_platform::library_stage::NativeStage;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use crate::mod_folders::{MODS_DIR, ModFolderError, ModInventory};
+use crate::mod_folders::{ModFolderError, ModInventory, MODS_DIR};
 use crate::profile_files::{
-    Document, GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, ModlistDocument, PENDING_TRANSFER_FILE,
-    PROFILE_FILE, PROFILES_DIR, ProfileDocument, ProfileFileError, Row, StagedProfileDir,
     read_modlist, read_profile, revision_token, validate_name, write_modlist, write_profile,
+    Document, ModlistDocument, ProfileDocument, ProfileFileError, Row, StagedProfileDir,
+    GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, PENDING_TRANSFER_FILE, PROFILES_DIR, PROFILE_FILE,
 };
 use crate::profile_groups::{
-    GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer, ProfileTransferKind,
-    ProfileTransferPlan, ProfileTransferRequest, TransferApply, TransferBoundary, reviewed_scope,
+    reviewed_scope, GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer,
+    ProfileTransferKind, ProfileTransferPlan, ProfileTransferRequest, TransferApply,
+    TransferBoundary,
 };
 
 #[cfg(test)]
@@ -2994,9 +2995,10 @@ impl FixtureStage {
             }
         }
 
-        let archive = File::open(directory.join(ARCHIVE_FILE))
+        let mut archive = File::open(directory.join(ARCHIVE_FILE))
             .map_err(|_| ImportError::Archive(ArchiveError::Io))?;
-        let mut admitted = admit_archive(archive, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
+        let mut admitted =
+            admit_archive_file(&mut archive, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
         let sources = admitted
             .entries()
             .iter()
@@ -4119,8 +4121,8 @@ fn verify_files(
 
     // The private snapshot is still a bounded, admissible container, not just
     // bytes with a matching digest.
-    let archive = File::open(&archive_path).map_err(|_| ImportError::StageChanged)?;
-    admit_archive(archive, M1_ZIP_LIMITS).map_err(|_| ImportError::StageChanged)?;
+    let mut archive = File::open(&archive_path).map_err(|_| ImportError::StageChanged)?;
+    admit_archive_file(&mut archive, M1_ZIP_LIMITS).map_err(|_| ImportError::StageChanged)?;
 
     let payload_root = directory.join(PAYLOAD_DIR);
     let entries = fs::read_dir(directory).map_err(|_| ImportError::StageChanged)?;
