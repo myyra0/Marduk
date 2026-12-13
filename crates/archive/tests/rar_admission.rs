@@ -99,9 +99,21 @@ fn valid_rar_members_use_the_common_manifest_and_stream() {
 }
 
 #[test]
-fn incomplete_rar_metadata_is_refused_at_admission() {
+fn truncated_extra_metadata_keeps_the_verified_member() {
+    // 7-Zip, UnRAR and both reference apps read this archive: the optional
+    // record is short, the file data and its checksum are intact.
+    let mut input = file(INCOMPLETE);
+    let mut archive = admit_archive_file(&mut input, M1_ZIP_LIMITS).unwrap();
+    let mut bytes = Vec::new();
+    archive.copy_entry(0, &mut bytes).unwrap();
+    assert_eq!(bytes, b"b\n");
+}
+
+#[test]
+fn a_short_rar_header_is_refused_at_admission() {
+    let truncated = include_bytes!("fixtures/rar/truncated-rar5.rar");
     assert!(matches!(
-        admit_archive_file(&mut file(INCOMPLETE), M1_ZIP_LIMITS),
+        admit_archive_file(&mut file(truncated), M1_ZIP_LIMITS),
         Err(ArchiveError::InvalidContainer)
     ));
 }

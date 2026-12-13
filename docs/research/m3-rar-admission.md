@@ -121,15 +121,17 @@ The published 0.13.4 crate (SHA-256 `463f90a07f4283c4e186dd001ff4b6f93a544538fd5
 
 The broader upstream integration target does not compile with default features disabled because it imports a write-only API. With `write` enabled, it reported 829 passed, 7 failed and 14 ignored. Two tests expect ordinary reading to tolerate an incomplete record, and failed after this patch; the other five require encryption or recovery features that were disabled in this run. A correction that preserves the library's default behavior should let Marduk opt into strict checks.
 
-The revised patch preserves default behavior and exposes `with_strict_rar5_extra_records(true)`. The Linux read-only probe confirmed that default reading still opens the damaged fixture, strict reading rejects it, and the valid fixture decodes in strict mode. The change was submitted in [rars PR #1144](https://github.com/bitplane/rars/pull/1144).
+The revised patch preserves default behavior and exposes `with_strict_rar5_extra_records(true)`. A Linux read-only probe confirmed that default reading still opens the damaged fixture, strict reading rejects it, and the valid fixture decodes in strict mode.
+
+That check was withdrawn on 2026-12-13. On the same corrupt-payload fixture used by `rar_admission`, `7z t` returned 2 with one sub-item error and `unrar t` returned 3 with `checksum error`; the incomplete-metadata fixture is accepted by both. Data damage is therefore caught independently of the optional-record rule, and the rule only refused archives that MO2, legacy, 7-Zip and UnRAR all install.
 
 Those runs were reader-only evidence, before Marduk integration.
 
 ## Marduk import
 
-The [ADR](../adr/0015-rar-reader.md) records the temporary pin. RAR files reuse the existing checked archive manifest, staging and publication flow. Solid members stream through the reader in order with 64 KiB transfer chunks; archive/member bounds come from the common limits, with a 256 MiB reader workspace and dictionary ceiling.
+The [ADR](../adr/0015-rar-reader.md) pins the published 0.13.4 crate; no fork or private patch is used. RAR files reuse the existing checked archive manifest, staging and publication flow. Solid members stream through the reader in order with 64 KiB transfer chunks; archive/member bounds come from the common limits, with a 256 MiB reader workspace and dictionary ceiling.
 
-The new fixtures live in `crates/archive/tests/fixtures/rar`. `rar_admission` exercises stored RAR4/RAR5, solid RAR4/RAR5, malformed metadata, checksum failure when the visitor skips the file, and stopping the decoder when the visitor fails. `m2_install::rar_import_publishes_only_after_review_and_keeps_old_bytes_on_crc_failure` installs a valid RAR under a wrong extension, then verifies a corrupt replacement preserves the current mod and profile.
+The new fixtures live in `crates/archive/tests/fixtures/rar`. `rar_admission` exercises stored RAR4/RAR5, solid RAR4/RAR5, a tolerated incomplete optional record, a truncated header, checksum failure when the visitor skips the file, and stopping the decoder when the visitor fails. `m2_install::rar_import_publishes_only_after_review_and_keeps_old_bytes_on_crc_failure` installs a valid RAR under a wrong extension, then verifies a corrupt replacement preserves the current mod and profile.
 
 Linux: 1,668 workspace tests and 36 Tauri tests passed, with 102 workspace tests ignored. The Tauri selection-broker test reviews valid RARs, refuses malformed metadata and commits only after Apply. All 669 frontend tests passed on rerun and the frontend build succeeded.
 

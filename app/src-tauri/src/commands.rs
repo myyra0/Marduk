@@ -2438,7 +2438,7 @@ mod archive_command_tests {
         let rar = fixtures.with_file_name("rar");
         fs::copy(rar.join("stored-rar4.rar"), source.join("Ordinary.RAR")).unwrap();
         fs::copy(rar.join("stored-rar5.rar"), source.join("Renamed.txt")).unwrap();
-        fs::copy(rar.join("incomplete-rar5.rar"), source.join("Broken.RAR")).unwrap();
+        fs::copy(rar.join("truncated-rar5.rar"), source.join("Broken.RAR")).unwrap();
         fs::write(source.join("Disguised.ZIP"), b"Rar!\x1a\x07\x01\x00").unwrap();
 
         // Stand in for OS callbacks at the existing Rust selection broker.

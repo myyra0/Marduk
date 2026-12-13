@@ -2839,7 +2839,8 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "rars"
 version = "0.13.4"
-source = "git+https://github.com/myyra0/rars.git?rev=20ccadb5e25a0bc2aaf9465fb3bb619f588104e8#20ccadb5e25a0bc2aaf9465fb3bb619f588104e8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "463f90a07f4283c4e186dd001ff4b6f93a544538fd52903746a9ac3237624e18"
 dependencies = [
  "aho-corasick",
  "blake2s_simd",

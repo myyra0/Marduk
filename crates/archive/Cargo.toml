@@ -15,7 +15,7 @@ lz4 = "=1.28.1"
 bzip2 = "=0.6.1"
 lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "xz"] }
 ruzstd = "=0.9.1"
-rars = { git = "https://github.com/myyra0/rars.git", rev = "20ccadb5e25a0bc2aaf9465fb3bb619f588104e8", default-features = false }
+rars = { version = "=0.13.4", default-features = false }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

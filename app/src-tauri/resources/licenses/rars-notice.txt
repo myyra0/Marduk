@@ -1,8 +1,7 @@
 rars — Apache License 2.0
 https://github.com/bitplane/rars
 
-Marduk uses a pinned revision with an opt-in RAR5 extra-record check:
-https://github.com/bitplane/rars/pull/1144
+Marduk uses the published rars 0.13.4 crate with default features disabled.
 
 The reader's PPMd model is based on the public-domain 7-Zip files
 Ppmd7.c and Ppmd7aDec.c by Igor Pavlov, after Dmitry Shkarin's PPMd var.H

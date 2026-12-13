@@ -57,7 +57,6 @@ const CHUNK: usize = 64 * 1024;
 fn options(limits: ZipLimits) -> ArchiveReadOptions<'static> {
     ArchiveReadOptions::new()
         .with_strict_member_sizes(true)
-        .with_strict_rar5_extra_records(true)
         .with_max_header_count((limits.max_entries as u64).saturating_add(2))
         .with_max_header_bytes(limits.max_directory_bytes)
         .with_max_reader_workspace_bytes(WORKSPACE_BYTES)
